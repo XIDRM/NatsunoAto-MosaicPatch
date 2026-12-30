@@ -1,7 +1,7 @@
 using System;
 using BepInEx;
 using BepInEx.Unity.IL2CPP;
-using UnityEngine;
+using UnityEngine;\nusing UnityEngine.SceneManagement;
 
 namespace NatsunoAtoMosaicPatch;
 
@@ -60,7 +60,7 @@ public sealed class Plugin : BasePlugin
                 }
             }
 
-            Log.LogInfo($"Mosaic scan complete. Matching renderers/material slots={rendererCount}/{materialCount}; zeroed block ratio={changedCount}.");
+            Log.LogInfo($"Mosaic scan ({reason}) complete. Matching renderers/material slots={rendererCount}/{materialCount}; zeroed block ratio={changedCount}.");
             Log.LogInfo("Only materials using the two exact mosaic shader names were modified; renderers and other shaders were left enabled.");
         }
         catch (Exception ex)
