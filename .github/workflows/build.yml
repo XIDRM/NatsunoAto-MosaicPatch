@@ -1,0 +1,40 @@
+name: Build plugin
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 6 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 6.0.x
+
+      - name: Restore
+        run: dotnet restore src/NatsunoAtoMosaicPatch/NatsunoAtoMosaicPatch.csproj --source https://api.nuget.org/v3/index.json --source https://nuget.bepinex.dev/v3/index.json
+
+      - name: Build
+        run: dotnet build src/NatsunoAtoMosaicPatch/NatsunoAtoMosaicPatch.csproj --configuration Release --no-restore
+
+      - name: Stage plugin
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path staging | Out-Null
+          Copy-Item src/NatsunoAtoMosaicPatch/bin/Release/net6.0/NatsunoAtoMosaicPatch.dll staging/
+
+      - name: Upload plugin DLL
+        uses: actions/upload-artifact@v4
+        with:
+          name: NatsunoAtoMosaicPatch
+          path: staging/NatsunoAtoMosaicPatch.dll
+          if-no-files-found: error
