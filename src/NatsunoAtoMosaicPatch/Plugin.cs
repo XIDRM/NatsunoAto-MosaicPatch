@@ -1,11 +1,10 @@
 using System;
-using System.Collections;
 using System.IO;
-using System.Linq;
 using System.Reflection;
 using BepInEx;
 using BepInEx.Unity.IL2CPP;
-using Il2CppInterop.Runtime.InteropTypes;
+using Il2CppInterop.Runtime;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
@@ -16,11 +15,9 @@ public sealed class Plugin : BasePlugin
 {
     public const string PluginGuid = "xidrm.natsunoato.mosaicpatch";
     public const string PluginName = "NatsunoAto Mosaic Patch";
-    public const string PluginVersion = "0.4.2";
+    public const string PluginVersion = "0.5.0";
 
     private Type? _driverType;
-    private PropertyInfo? _mosaicRenderersProperty;
-    private MethodInfo? _tryCastGenericMethod;
 
     public override void Load()
     {
@@ -37,41 +34,12 @@ public sealed class Plugin : BasePlugin
 
             var assembly = Assembly.LoadFrom(interopPath);
             _driverType = assembly.GetType("MosaicDisplayScaleDriver", false);
+
             if (_driverType == null)
-            {
-                Log.LogError("MosaicDisplayScaleDriver type was not found.");
-                return;
-            }
+                Log.LogWarning("MosaicDisplayScaleDriver type was not found; shader scan will still run.");
+            else
+                Log.LogInfo($"Resolved MosaicDisplayScaleDriver type: {_driverType.FullName}");
 
-            // Il2CppInterop exposes native IL2CPP fields as managed accessor properties.
-            _mosaicRenderersProperty = _driverType.GetProperty(
-                "mosaicRenderers",
-                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-
-            if (_mosaicRenderersProperty == null)
-            {
-                var members = string.Join(", ", _driverType
-                    .GetMembers(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
-                    .Where(m => m.Name.Contains("mosaic", StringComparison.OrdinalIgnoreCase))
-                    .Select(m => $"{m.MemberType}:{m.Name}"));
-                Log.LogError($"Generated mosaicRenderers property was not found. Related members: {members}");
-                return;
-            }
-
-            _tryCastGenericMethod = typeof(Il2CppObjectBase)
-                .GetMethods(BindingFlags.Instance | BindingFlags.Public)
-                .FirstOrDefault(m => m.Name == "TryCast" &&
-                                     m.IsGenericMethodDefinition &&
-                                     m.GetGenericArguments().Length == 1 &&
-                                     m.GetParameters().Length == 0);
-
-            if (_tryCastGenericMethod == null)
-            {
-                Log.LogError("Il2CppObjectBase.TryCast<T>() was not found.");
-                return;
-            }
-
-            Log.LogInfo($"Resolved driver '{_driverType.FullName}', generated property type '{_mosaicRenderersProperty.PropertyType.FullName}'.");
             SceneManager.sceneLoaded += OnSceneLoaded;
             ApplyToLoadedObjects("plugin-load");
         }
@@ -86,105 +54,162 @@ public sealed class Plugin : BasePlugin
         ApplyToLoadedObjects($"scene-loaded:{scene.name}");
     }
 
-    private object? CastIl2CppObject(object candidate, Type targetType)
-    {
-        if (candidate is not Il2CppObjectBase il2CppObject || _tryCastGenericMethod == null)
-            return null;
-
-        try
-        {
-            return _tryCastGenericMethod.MakeGenericMethod(targetType).Invoke(il2CppObject, null);
-        }
-        catch (TargetInvocationException ex) when (ex.InnerException != null)
-        {
-            Log.LogWarning($"IL2CPP cast to '{targetType.FullName}' failed: {ex.InnerException.GetType().Name}: {ex.InnerException.Message}");
-            return null;
-        }
-    }
-
     private void ApplyToLoadedObjects(string reason)
     {
-        if (_driverType == null || _mosaicRenderersProperty == null)
-            return;
+        var driverCount = 0;
+        var nativeFieldMatches = 0;
+        var driverRenderersDisabled = 0;
+        var shaderMatches = 0;
+        var shaderRenderersDisabled = 0;
 
         try
         {
-            var drivers = Resources.FindObjectsOfTypeAll(_driverType);
-            var foundDrivers = 0;
-            var typedDrivers = 0;
-            var rendererCount = 0;
-            var failedDrivers = 0;
-
-            foreach (var candidate in drivers)
+            if (_driverType != null)
             {
-                if (candidate == null)
-                    continue;
+                var drivers = Resources.FindObjectsOfTypeAll(_driverType);
 
-                foundDrivers++;
-                var driver = CastIl2CppObject(candidate, _driverType);
-                if (driver == null)
+                foreach (var candidate in drivers)
                 {
-                    Log.LogWarning($"Driver candidate #{foundDrivers} could not be wrapped as '{_driverType.FullName}'. Candidate CLR type='{candidate.GetType().FullName}'.");
-                    continue;
-                }
-
-                typedDrivers++;
-                try
-                {
-                    var rendererArray = _mosaicRenderersProperty.GetValue(driver);
-                    if (rendererArray == null)
-                    {
-                        Log.LogWarning($"Driver #{typedDrivers}: mosaicRenderers returned null.");
+                    if (candidate == null)
                         continue;
-                    }
 
-                    if (rendererArray is not IEnumerable renderers)
+                    driverCount++;
+
+                    try
                     {
-                        Log.LogWarning($"Driver #{typedDrivers}: property value is not IEnumerable; runtime type='{rendererArray.GetType().FullName}'.");
-                        continue;
-                    }
+                        // Read the native IL2CPP field directly. This avoids the generated
+                        // managed property accessor that caused TargetException previously.
+                        var nativeClass = candidate.ObjectClass;
+                        var nativeField = IL2CPP.GetIl2CppField(nativeClass, "mosaicRenderers");
 
-                    var itemIndex = 0;
-                    foreach (var item in renderers)
-                    {
-                        itemIndex++;
-                        if (item == null)
-                            continue;
-
-                        var rendererObject = CastIl2CppObject(item, typeof(Renderer));
-                        if (rendererObject is not Renderer renderer)
+                        if (nativeField == IntPtr.Zero)
                         {
-                            Log.LogWarning($"Driver #{typedDrivers}, renderer item #{itemIndex} could not be cast to UnityEngine.Renderer.");
+                            Log.LogWarning($"Driver #{driverCount}: native field mosaicRenderers was not found.");
                             continue;
                         }
 
-                        try
+                        var arrayPointer = IL2CPP.il2cpp_field_get_value_object(nativeField, candidate.Pointer);
+                        if (arrayPointer == IntPtr.Zero)
                         {
-                            if (renderer.enabled)
+                            Log.LogWarning($"Driver #{driverCount}: native mosaicRenderers array is null.");
+                            continue;
+                        }
+
+                        var renderers = new Il2CppReferenceArray<Renderer>(arrayPointer);
+                        nativeFieldMatches += renderers.Length;
+
+                        Log.LogInfo($"Driver #{driverCount}: native mosaicRenderers array length={renderers.Length}.");
+
+                        for (var i = 0; i < renderers.Length; i++)
+                        {
+                            try
                             {
-                                renderer.enabled = false;
-                                rendererCount++;
-                                Log.LogInfo($"Disabled mosaic renderer #{itemIndex} on driver #{typedDrivers}.");
+                                var renderer = renderers[i];
+                                if (renderer == null)
+                                    continue;
+
+                                if (DisableRenderer(renderer, $"driver#{driverCount}/item#{i}"))
+                                    driverRenderersDisabled++;
+                            }
+                            catch (Exception rendererEx)
+                            {
+                                Log.LogWarning($"Driver #{driverCount}, item #{i}: {rendererEx.GetType().Name}: {rendererEx.Message}");
                             }
                         }
-                        catch (Exception rendererEx)
-                        {
-                            Log.LogWarning($"Driver #{typedDrivers}, renderer item #{itemIndex} failed: {rendererEx.GetType().Name}: {rendererEx.Message}");
-                        }
+                    }
+                    catch (Exception driverEx)
+                    {
+                        Log.LogError($"Native driver read #{driverCount} failed: {driverEx}");
                     }
                 }
-                catch (Exception driverEx)
-                {
-                    failedDrivers++;
-                    Log.LogError($"Driver #{typedDrivers} property access failed: {driverEx}");
-                }
             }
-
-            Log.LogInfo($"Mosaic scan ({reason}): candidates={foundDrivers}, typed drivers={typedDrivers}, renderers disabled={rendererCount}, failed drivers={failedDrivers}.");
         }
         catch (Exception ex)
         {
-            Log.LogError($"Mosaic scan failed ({reason}): {ex}");
+            Log.LogError($"Driver discovery failed: {ex}");
         }
+
+        // Independent fallback: identify renderers by the exact mosaic shader family.
+        try
+        {
+            var allRenderers = Resources.FindObjectsOfTypeAll<Renderer>();
+            var rendererTotal = allRenderers.Length;
+
+            for (var i = 0; i < rendererTotal; i++)
+            {
+                try
+                {
+                    var renderer = allRenderers[i];
+                    if (renderer == null)
+                        continue;
+
+                    var materials = renderer.sharedMaterials;
+                    if (materials == null)
+                        continue;
+
+                    var isMosaicRenderer = false;
+                    var matchedShader = "";
+
+                    for (var m = 0; m < materials.Length; m++)
+                    {
+                        var material = materials[m];
+                        if (material == null)
+                            continue;
+
+                        var shader = material.shader;
+                        var shaderName = shader != null ? shader.name : "";
+
+                        if (shaderName.Contains("MosaicCensorSimple", StringComparison.OrdinalIgnoreCase))
+                        {
+                            isMosaicRenderer = true;
+                            matchedShader = shaderName;
+                            break;
+                        }
+
+                        var materialName = material.name;
+                        if (string.Equals(materialName, "mosaicpenis", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(materialName, "mosaicdanmen", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(materialName, "mosaicpussy", StringComparison.OrdinalIgnoreCase))
+                        {
+                            isMosaicRenderer = true;
+                            matchedShader = string.IsNullOrEmpty(shaderName) ? $"material:{materialName}" : shaderName;
+                            break;
+                        }
+                    }
+
+                    if (!isMosaicRenderer)
+                        continue;
+
+                    shaderMatches++;
+                    if (DisableRenderer(renderer, $"shader-scan/{matchedShader}"))
+                        shaderRenderersDisabled++;
+                }
+                catch (Exception rendererEx)
+                {
+                    Log.LogWarning($"Shader scan renderer #{i} failed: {rendererEx.GetType().Name}: {rendererEx.Message}");
+                }
+            }
+
+            Log.LogInfo($"Shader fallback scanned {rendererTotal} renderers and matched {shaderMatches} mosaic renderers.");
+        }
+        catch (Exception ex)
+        {
+            Log.LogError($"Shader fallback scan failed: {ex}");
+        }
+
+        Log.LogInfo(
+            $"Mosaic scan ({reason}): drivers={driverCount}, native array entries={nativeFieldMatches}, " +
+            $"driver renderers disabled={driverRenderersDisabled}, shader matches={shaderMatches}, " +
+            $"shader renderers disabled={shaderRenderersDisabled}.");
+    }
+
+    private bool DisableRenderer(Renderer renderer, string source)
+    {
+        if (!renderer.enabled)
+            return false;
+
+        renderer.enabled = false;
+        Log.LogInfo($"Disabled mosaic renderer ({source}).");
+        return true;
     }
 }
