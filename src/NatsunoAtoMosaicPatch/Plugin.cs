@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Reflection;
 using BepInEx;
 using BepInEx.Unity.IL2CPP;
@@ -11,7 +12,7 @@ public sealed class Plugin : BasePlugin
 {
     public const string PluginGuid = "xidrm.natsunoato.mosaicpatch";
     public const string PluginName = "NatsunoAto Mosaic Patch";
-    public const string PluginVersion = "0.3.1";
+    public const string PluginVersion = "0.3.2";
 
     public override void Load()
     {
@@ -19,11 +20,29 @@ public sealed class Plugin : BasePlugin
 
         try
         {
+            // BepInEx did not include Assembly-CSharp in the loaded assembly list.
+            // Load the generated IL2CPP interop assembly explicitly before lookup.
+            var interopPath = Path.Combine(Paths.BepInExRootPath, "interop", "Assembly-CSharp.dll");
+            if (File.Exists(interopPath))
+            {
+                try
+                {
+                    var loaded = Assembly.LoadFrom(interopPath);
+                    Log.LogInfo($"Explicitly loaded interop assembly: {loaded.FullName}");
+                }
+                catch (Exception ex)
+                {
+                    Log.LogError($"Could not load '{interopPath}': {ex}");
+                }
+            }
+            else
+            {
+                Log.LogError($"Assembly-CSharp interop file not found: {interopPath}");
+            }
+
             Type? featureType = null;
             string? ownerAssembly = null;
 
-            // Avoid AccessTools.TypeByName: it enumerates Unity assemblies and can
-            // fail on unrelated IL2CPP-generated Unity types.
             foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
             {
                 try
@@ -43,7 +62,7 @@ public sealed class Plugin : BasePlugin
 
             if (featureType == null)
             {
-                Log.LogError("MosaicSourceCopyFeature was not found by exact lookup in loaded assemblies. No changes were made.");
+                Log.LogError("MosaicSourceCopyFeature was not found after explicitly loading Assembly-CSharp. No changes were made.");
                 foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
                     Log.LogInfo($"Loaded assembly: {assembly.GetName().Name}");
                 return;
