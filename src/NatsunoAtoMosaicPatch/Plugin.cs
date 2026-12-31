@@ -3,6 +3,7 @@ using System.IO;
 using System.Reflection;
 using BepInEx;
 using BepInEx.Unity.IL2CPP;
+using BepInEx.Logging;
 using HarmonyLib;
 
 namespace NatsunoAtoMosaicPatch;
@@ -12,11 +13,15 @@ public sealed class Plugin : BasePlugin
 {
     public const string PluginGuid = "xidrm.natsunoato.mosaicpatch";
     public const string PluginName = "NatsunoAto Mosaic Patch";
-    public const string PluginVersion = "0.3.2";
+    public const string PluginVersion = "0.3.3";
+
+    private static ManualLogSource? _logger;
+    private static int _prefixCalls;
 
     public override void Load()
     {
         Log.LogInfo($"{PluginName} {PluginVersion} loaded.");
+        _logger = Log;
 
         try
         {
@@ -92,6 +97,9 @@ public sealed class Plugin : BasePlugin
 
     private static bool SkipMosaicSourceCopyPass()
     {
+        var count = ++_prefixCalls;
+        if (count <= 10)
+            _logger?.LogWarning($"DIAGNOSTIC: MosaicSourceCopyFeature.AddRenderPasses was invoked ({count}); suppressing this call.");
         return false;
     }
 }
