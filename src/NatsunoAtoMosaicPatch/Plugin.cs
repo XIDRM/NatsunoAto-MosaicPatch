@@ -14,7 +14,7 @@ public sealed class Plugin : BasePlugin
 {
     public const string PluginGuid = "xidrm.natsunoato.mosaicpatch";
     public const string PluginName = "NatsunoAto Mosaic Patch";
-    public const string PluginVersion = "0.4.0";
+    public const string PluginVersion = "0.4.1";
 
     private Type? _driverType;
     private FieldInfo? _mosaicRenderersField;
@@ -33,32 +33,30 @@ public sealed class Plugin : BasePlugin
             }
 
             var assembly = Assembly.LoadFrom(interopPath);
-            Log.LogInfo($"Loaded interop assembly: {assembly.FullName}");
-
             _driverType = assembly.GetType("MosaicDisplayScaleDriver", false);
             if (_driverType == null)
             {
-                Log.LogError("MosaicDisplayScaleDriver was not found. No renderers were changed.");
+                Log.LogError("MosaicDisplayScaleDriver type was not found.");
                 return;
             }
 
             _mosaicRenderersField = _driverType.GetField(
                 "mosaicRenderers",
-                BindingFlags.Instance | BindingFlags.NonPublic);
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
 
             if (_mosaicRenderersField == null)
             {
-                Log.LogError("MosaicDisplayScaleDriver.mosaicRenderers field was not found. No renderers were changed.");
+                Log.LogError("MosaicDisplayScaleDriver.mosaicRenderers field was not found.");
                 return;
             }
 
-            Log.LogInfo("Found MosaicDisplayScaleDriver.mosaicRenderers. Registering scene scan.");
+            Log.LogInfo($"Resolved driver type '{_driverType.FullName}', field type '{_mosaicRenderersField.FieldType.FullName}'.");
             SceneManager.sceneLoaded += OnSceneLoaded;
             ApplyToLoadedObjects("plugin-load");
         }
         catch (Exception ex)
         {
-            Log.LogError($"Failed to initialize targeted mosaic renderer patch: {ex}");
+            Log.LogError($"Initialization failed: {ex}");
         }
     }
 
@@ -77,6 +75,7 @@ public sealed class Plugin : BasePlugin
             var drivers = Resources.FindObjectsOfTypeAll(_driverType);
             var driverCount = 0;
             var rendererCount = 0;
+            var failedDrivers = 0;
 
             foreach (var driverObject in drivers)
             {
@@ -84,32 +83,59 @@ public sealed class Plugin : BasePlugin
                     continue;
 
                 driverCount++;
-                var rendererArray = _mosaicRenderersField.GetValue(driverObject);
-                if (rendererArray is not IEnumerable renderers)
+                try
                 {
-                    Log.LogWarning($"Mosaic driver '{driverObject.name}' has no enumerable renderer array.");
-                    continue;
-                }
-
-                foreach (var rendererObject in renderers)
-                {
-                    if (rendererObject is not Renderer renderer)
-                        continue;
-
-                    if (renderer.enabled)
+                    var rendererArray = _mosaicRenderersField.GetValue(driverObject);
+                    if (rendererArray == null)
                     {
-                        renderer.enabled = false;
-                        rendererCount++;
-                        Log.LogInfo($"Disabled mosaic renderer: '{renderer.name}' (driver='{driverObject.name}').");
+                        Log.LogWarning($"Driver #{driverCount}: mosaicRenderers is null.");
+                        continue;
                     }
+
+                    if (rendererArray is not IEnumerable renderers)
+                    {
+                        Log.LogWarning($"Driver #{driverCount}: field value is not IEnumerable; runtime type='{rendererArray.GetType().FullName}'.");
+                        continue;
+                    }
+
+                    var itemIndex = 0;
+                    foreach (var rendererObject in renderers)
+                    {
+                        itemIndex++;
+                        if (rendererObject == null)
+                            continue;
+
+                        try
+                        {
+                            if (rendererObject is Renderer renderer)
+                            {
+                                renderer.enabled = false;
+                                rendererCount++;
+                                Log.LogInfo($"Disabled mosaic renderer #{itemIndex} on driver #{driverCount}.");
+                            }
+                            else
+                            {
+                                Log.LogWarning($"Driver #{driverCount}, item #{itemIndex}: object is not a Unity Renderer; runtime type='{rendererObject.GetType().FullName}'.");
+                            }
+                        }
+                        catch (Exception rendererEx)
+                        {
+                            Log.LogWarning($"Driver #{driverCount}, item #{itemIndex} failed: {rendererEx.GetType().Name}: {rendererEx.Message}");
+                        }
+                    }
+                }
+                catch (Exception driverEx)
+                {
+                    failedDrivers++;
+                    Log.LogError($"Driver #{driverCount} failed: {driverEx}");
                 }
             }
 
-            Log.LogInfo($"Targeted mosaic scan ({reason}): drivers={driverCount}, renderers disabled={rendererCount}.");
+            Log.LogInfo($"Mosaic scan ({reason}): drivers={driverCount}, renderers disabled={rendererCount}, failed drivers={failedDrivers}.");
         }
         catch (Exception ex)
         {
-            Log.LogError($"Targeted mosaic scan failed ({reason}): {ex}");
+            Log.LogError($"Mosaic scan failed ({reason}): {ex}");
         }
     }
 }
